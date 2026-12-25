@@ -1,3 +1,4 @@
+
 name: Build Halium Kernel
 
 on:
@@ -18,9 +19,9 @@ jobs:
       - name: Find and Patch defconfig
         id: config
         run: |
-          CONFIG_PATH=$(find arch/arm64/configs -name "*a12*" -o -name "*exynos850*" | head -n 1)
-          CONFIG_NAME=$(basename "$CONFIG_PATH")
-          echo "Found config: $CONFIG_NAME"
+          CONFIG_PATH=$(find arch/arm64/configs -type f \( -name "*a12*" -o -name "*exynos850*" \) | head -n 1)
+          CONFIG_NAME=${CONFIG_PATH#arch/arm64/configs/}
+          echo "Found config: $CONFIG_NAME (path: $CONFIG_PATH)"
           echo "name=$CONFIG_NAME" >> $GITHUB_OUTPUT
           chmod +x scripts/config
           ./scripts/config --file "$CONFIG_PATH" \
@@ -41,6 +42,7 @@ jobs:
           config: ${{ steps.config.outputs.name }}
           arch: arm64
           aosp-clang: true
+          aosp-gcc: true
           anykernel3: false
 
       - name: Upload Artifact
