@@ -1,0 +1,52 @@
+name: Build Halium Kernel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf imagemagick libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3
+
+      - name: Find and Patch defconfig
+        id: config
+        run: |
+          CONFIG_PATH=$(find arch/arm64/configs -name "*a12*" -o -name "*exynos850*" | head -n 1)
+          CONFIG_NAME=$(basename "$CONFIG_PATH")
+          echo "Found config: $CONFIG_NAME"
+          echo "name=$CONFIG_NAME" >> $GITHUB_OUTPUT
+          chmod +x scripts/config
+          ./scripts/config --file "$CONFIG_PATH" \
+            -e NAMESPACES -e UTS_NS -e IPC_NS -e PID_NS -e NET_NS -e USER_NS \
+            -e CGROUPS -e CGROUP_DEVICE -e CGROUP_FREEZER -e CGROUP_SCHED -e CPUSETS -e MEMCG \
+            -e SYSVIPC -e POSIX_MQUEUE -e DEVPTS_MULTIPLE_INSTANCES \
+            -e SECURITY_APPARMOR -e DEFAULT_SECURITY_APPARMOR \
+            -e ANDROID_BINDER_IPC -e ASHMEM \
+            -e OVERLAY_FS -e SQUASHFS -e SQUASHFS_XZ -e TMPFS_POSIX_ACL \
+            -e INOTIFY_USER -e FANOTIFY -e FHANDLE \
+            -e SECCOMP -e SECCOMP_FILTER \
+            -d ANDROID_PARANOID_NETWORK
+
+      - name: Build Kernel
+        uses: dabao1955/kernel_build_action@main
+        with:
+          kernel-url: ./
+          config: ${{ steps.config.outputs.name }}
+          arch: arm64
+          aosp-clang: true
+          anykernel3: false
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: halium-kernel-a127f
+          path: |
+            out/arch/arm64/boot/Image*
+            out/arch/arm64/boot/dtb*
