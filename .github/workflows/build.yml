@@ -31,6 +31,33 @@ jobs:
           sudo ln -sf /usr/bin/aarch64-linux-gnu-ld /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-ld
           sudo ln -sf /usr/bin/aarch64-linux-gnu-as /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-as
 
+      - name: Build BusyBox (static, aarch64)
+        run: |
+          set -e
+          curl -fsSL --retry 5 -o busybox.tar.gz \
+            https://github.com/mirror/busybox/archive/refs/tags/1_36_1.tar.gz
+          tar xzf busybox.tar.gz
+          cd busybox-1_36_1
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig >/dev/null
+
+          # Static binary; installer creates applet symlinks at runtime.
+          sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          grep -q '^CONFIG_STATIC=y' .config || echo 'CONFIG_STATIC=y' >> .config
+          # tc applet fails against modern kernel headers (TCA_CBQ_* removed)
+          sed -i 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
+
+          yes "" | make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- oldconfig >/dev/null
+          grep -q '^CONFIG_STATIC=y' .config || { echo "CONFIG_STATIC was dropped"; exit 1; }
+          grep -q '^# CONFIG_TC is not set' .config || { echo "CONFIG_TC is still enabled"; exit 1; }
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc)
+          file busybox
+          file busybox | grep -q 'ARM aarch64' || { echo "busybox is not aarch64"; exit 1; }
+          file busybox | grep -q 'statically linked' || { echo "busybox is not static"; exit 1; }
+          cp busybox "$GITHUB_WORKSPACE/busybox-aarch64"
+          chmod 755 "$GITHUB_WORKSPACE/busybox-aarch64"
+
       - name: Configure and Compile Kernel
         env:
           ARCH: arm64
@@ -68,33 +95,6 @@ jobs:
 
           make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld Image dtbs
           ls -lh out/arch/arm64/boot/Image
-
-      - name: Build BusyBox (static, aarch64)
-        run: |
-          set -e
-          curl -fsSL --retry 5 -o busybox.tar.gz \
-            https://github.com/mirror/busybox/archive/refs/tags/1_36_1.tar.gz
-          tar xzf busybox.tar.gz
-          cd busybox-1_36_1
-
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig >/dev/null
-
-          # Static binary + applet symlink installer (needed for `busybox --install -s`)
-          sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          grep -q '^CONFIG_STATIC=y' .config || echo 'CONFIG_STATIC=y' >> .config
-          sed -i 's/^# CONFIG_FEATURE_INSTALLER is not set/CONFIG_FEATURE_INSTALLER=y/' .config
-          grep -q '^CONFIG_FEATURE_INSTALLER=y' .config || echo 'CONFIG_FEATURE_INSTALLER=y' >> .config
-
-          yes "" | make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- oldconfig >/dev/null
-          grep -q '^CONFIG_STATIC=y' .config || { echo "CONFIG_STATIC was dropped"; exit 1; }
-          grep -q '^CONFIG_FEATURE_INSTALLER=y' .config || { echo "CONFIG_FEATURE_INSTALLER was dropped"; exit 1; }
-
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc)
-          file busybox
-          file busybox | grep -q 'ARM aarch64' || { echo "busybox is not aarch64"; exit 1; }
-          file busybox | grep -q 'statically linked' || { echo "busybox is not static"; exit 1; }
-          cp busybox "$GITHUB_WORKSPACE/busybox-aarch64"
-          chmod 755 "$GITHUB_WORKSPACE/busybox-aarch64"
 
       - name: Build BusyBox Console Initramfs
         run: |
@@ -166,8 +166,8 @@ jobs:
           rm -rf verify && mkdir verify
           (cd verify && ../magiskboot unpack ../linux-console-a127f.img \
             && cmp kernel ../out/arch/arm64/boot/Image \
-            && cpio -it < ramdisk.cpio | grep -qx 'init' \
-            && cpio -it < ramdisk.cpio | grep -qx 'bin/busybox')
+            && cpio -it < ramdisk.cpio | grep -qE '^(\./)?init$' \
+            && cpio -it < ramdisk.cpio | grep -qE '^(\./)?bin/busybox$')
           cp out/arch/arm64/boot/Image Image-a127f
 
       - name: Upload Artifact
