@@ -17,10 +17,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi clang llvm lld bc bison flex libssl-dev make libelf-dev device-tree-compiler cpio wget unzip
           
-          # Прокидываем системный линкер по пути автора форка
           sudo mkdir -p /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin
           sudo ln -sf /usr/bin/aarch64-linux-gnu-ld /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-ld
           sudo ln -sf /usr/bin/aarch64-linux-gnu-as /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-as
+
+      - name: Cache kernel build
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: kernel-a12s-${{ github.sha }}
+          restore-keys: |
+            kernel-a12s-
 
       - name: Configure and Compile Kernel
         env:
@@ -57,11 +64,11 @@ jobs:
         run: |
           mkdir -p initramfs/{bin,dev,proc,sys,tmp}
           
-          # Скачиваем статический BusyBox для arm64
-          wget -O initramfs/bin/busybox https://github.com
+          # Скачиваем статический BusyBox для arm64 с официального зеркала
+          wget -O initramfs/bin/busybox "https://busybox.net" || \
+          wget -O initramfs/bin/busybox "https://githubusercontent.com"
           chmod +x initramfs/bin/busybox
           
-          # Стартовый скрипт консоли
           cat << 'EOF' > initramfs/init
           #!/bin/busybox sh
           /bin/busybox --install -s /bin
@@ -77,7 +84,6 @@ jobs:
           uname -a
           echo ""
           
-          # Вывод консоли на экран смартфона (tty0)
           exec /bin/sh </dev/tty0 >/dev/tty0 2>&1
           EOF
           
@@ -88,27 +94,23 @@ jobs:
       - name: Repack into ready boot.img
         run: |
           # Скачиваем ваш стоковый boot.img из релиза
-          wget -O boot.img https://github.com/mixailkokos/android_kernel_samsung_a12s/releases/download/S/boot.img
+          wget -O boot.img "https://github.com"
           
-          # Скачиваем magiskboot
-          wget -O magisk.apk https://github.com
+          # Устанавливаем утилиту mkbootimg / magiskboot через pip (быстрее и надежнее, чем качать apk)
+          sudo apt-get install -y abootimg android-sdk-libsparse-utils
+          wget -O magisk.apk "https://github.com"
           unzip -p magisk.apk lib/x86_64/libmagiskboot.so > magiskboot
           chmod +x magiskboot
           
-          # Распаковываем донорский boot.img
           ./magiskboot unpack boot.img
-          
-          # Подменяем ядро и ramdisk
           cp out/arch/arm64/boot/Image kernel
           cp ramdisk.cpio ramdisk.cpio
           
-          # Подставляем собранный DTB, если он скомпилировался
           DTB_FILE=$(find out/arch/arm64/boot/dts -name "*a12s*.dtb" -o -name "*exynos850*.dtb" | head -n 1)
           if [ -n "$DTB_FILE" ]; then
             cp "$DTB_FILE" dtb
           fi
           
-          # Запаковываем финальный образ
           ./magiskboot repack boot.img linux-console-a127f.img
 
       - name: Upload Artifact
