@@ -149,9 +149,9 @@ jobs:
           # Stock boot.img donor from release "S"
           gh release download S --pattern "boot.img" --repo "${{ github.repository }}" --clobber
 
-          # Pinned Magisk APK -> magiskboot (x86_64 runner)
-          gh release download v31.1 --pattern "Magisk-v31.1.apk" --repo topjohnwu/Magisk --clobber
-          unzip -p Magisk-v31.1.apk lib/x86_64/libmagiskboot.so > magiskboot
+          # Pinned Magisk v29.0 APK -> magiskboot (x86_64 runner; v31 Rust rewrite SIGILLs on Samsung boot.img)
+          gh release download v29.0 --pattern "Magisk-v29.0.apk" --repo topjohnwu/Magisk --clobber
+          unzip -p Magisk-v29.0.apk lib/x86_64/libmagiskboot.so > magiskboot
           chmod +x magiskboot
 
           ./magiskboot unpack boot.img
