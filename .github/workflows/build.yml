@@ -1,22 +1,31 @@
-name: Build Kernel + Console (SM-A127F)
+name: Build Kernel + BusyBox Console (SM-A127F)
 
 on:
   workflow_dispatch:
 
+concurrency:
+  group: a12s-kernel-console
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
-      - name: Checkout kernel fork
+      - name: Checkout kernel source
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
       - name: Install build tools and fix hardcoded paths
         run: |
+          set -e
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi clang llvm lld bc bison flex libssl-dev make libelf-dev device-tree-compiler cpio wget unzip
-          
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi clang lld llvm \
+            bc bison flex libssl-dev make libelf-dev device-tree-compiler \
+            cpio wget curl unzip xz-utils ca-certificates python3
+
           sudo mkdir -p /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin
           sudo ln -sf /usr/bin/aarch64-linux-gnu-ld /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-ld
           sudo ln -sf /usr/bin/aarch64-linux-gnu-as /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-as
@@ -34,9 +43,12 @@ jobs:
           CROSS_COMPILE_ARM32: arm-linux-gnueabi-
           CLANG_TRIPLE: aarch64-linux-gnu-
         run: |
+          set -e
           make O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld exynos850-a12snsxx_defconfig
-          
+
           ./scripts/config --file out/.config \
+            -e VT \
+            -e VT_CONSOLE \
             -e FRAMEBUFFER_CONSOLE \
             -e FB_SIMPLE \
             -e LOGO \
@@ -49,69 +61,120 @@ jobs:
             -d UH \
             -d RKP
           make O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld olddefconfig
-          
+
+          grep -q '^CONFIG_VT=y' out/.config || { echo "CONFIG_VT is not enabled"; exit 1; }
+          grep -q '^CONFIG_FRAMEBUFFER_CONSOLE=y' out/.config || { echo "CONFIG_FRAMEBUFFER_CONSOLE is not enabled"; exit 1; }
+
           make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld Image dtbs
+          ls -lh out/arch/arm64/boot/Image
+
+      - name: Build BusyBox (static, aarch64)
+        run: |
+          set -e
+          curl -fsSL --retry 5 -o busybox.tar.gz \
+            https://github.com/mirror/busybox/archive/refs/tags/1_36_1.tar.gz
+          tar xzf busybox.tar.gz
+          cd busybox-1_36_1
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+
+          # Static binary + applet symlink installer (needed for `busybox --install -s`)
+          sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          grep -q '^CONFIG_STATIC=y' .config || echo 'CONFIG_STATIC=y' >> .config
+          sed -i 's/^# CONFIG_FEATURE_INSTALLER is not set/CONFIG_FEATURE_INSTALLER=y/' .config
+          grep -q '^CONFIG_FEATURE_INSTALLER=y' .config || echo 'CONFIG_FEATURE_INSTALLER=y' >> .config
+
+          yes "" | make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- oldconfig >/dev/null
+          grep -q '^CONFIG_STATIC=y' .config || { echo "CONFIG_STATIC was dropped"; exit 1; }
+          grep -q '^CONFIG_FEATURE_INSTALLER=y' .config || { echo "CONFIG_FEATURE_INSTALLER was dropped"; exit 1; }
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc)
+          file busybox
+          file busybox | grep -q 'ARM aarch64' || { echo "busybox is not aarch64"; exit 1; }
+          file busybox | grep -q 'statically linked' || { echo "busybox is not static"; exit 1; }
+          cp busybox "$GITHUB_WORKSPACE/busybox-aarch64"
+          chmod 755 "$GITHUB_WORKSPACE/busybox-aarch64"
 
       - name: Build BusyBox Console Initramfs
         run: |
-          mkdir -p initramfs/{bin,dev,proc,sys,tmp}
-          
-          # Скачиваем статический BusyBox именно под arm64 из официального репозитория Ubuntu Ports
-          sudo dpkg --add-architecture arm64
-          echo "deb [arch=arm64] http://ubuntu.com noble main universe" | sudo tee /etc/apt/sources.list.d/arm64.list
-          sudo apt-get update || true
-          apt-get download busybox-static:arm64
-          dpkg-deb -x busybox-static*.deb busybox_arm64_dir
-          cp busybox_arm64_dir/bin/busybox initramfs/bin/busybox
-          chmod +x initramfs/bin/busybox
-          
-          cat << 'EOF' > initramfs/init
+          set -e
+          rm -rf initramfs
+          mkdir -p initramfs/{bin,dev,proc,sys,tmp,run,root}
+          cp busybox-aarch64 initramfs/bin/busybox
+          chmod 755 initramfs/bin/busybox
+
+          cat > initramfs/init << 'EOF'
           #!/bin/busybox sh
+          export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+          export HOME=/root
+          export TERM=linux
+
           /bin/busybox --install -s /bin
-          
+
           mount -t proc none /proc
           mount -t sysfs none /sys
-          mount -t devtmpfs none /dev
-          
-          clear
+          mount -t devtmpfs none /dev 2>/dev/null || true
+          mkdir -p /dev/pts /dev/shm /tmp /run /root
+          mount -t devpts none /dev/pts 2>/dev/null || true
+          mount -t tmpfs none /tmp 2>/dev/null || true
+          mount -t tmpfs none /run 2>/dev/null || true
+
+          printf '\033[2J\033[H'
           echo "========================================"
-          echo "  Linux Booted on SM-A127F!             "
+          echo "  Linux Booted on SM-A127F!"
           echo "========================================"
           uname -a
+          cat /proc/version
           echo ""
-          
-          exec /bin/sh </dev/tty0 >/dev/tty0 2>&1
+          echo "BusyBox shell ready on tty0."
+          echo ""
+          exec /bin/busybox sh </dev/tty0 >/dev/tty0 2>&1
           EOF
-          
-          chmod +x initramfs/init
-          cd initramfs
-          find . -print0 | cpio --null -ov --format=newc > ../ramdisk.cpio
+          chmod 755 initramfs/init
+
+          sudo mknod -m 600 initramfs/dev/console c 5 1
+          sudo mknod -m 666 initramfs/dev/null c 1 3
+          sudo mknod -m 666 initramfs/dev/tty0 c 4 0
+
+          (cd initramfs && find . -print0 | cpio --null -o --format=newc --owner=0:0) > console-ramdisk.cpio
+          ls -lh console-ramdisk.cpio
+          cpio -itv < console-ramdisk.cpio
 
       - name: Repack into ready boot.img
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Забираем ваш стоковый boot.img из релиза S через официальную утилиту gh
-          gh release download S --pattern "boot.img" --repo "${{ github.repository }}"
-          
-          # Скачиваем последний релиз Magisk через gh и достаем magiskboot
-          gh release download --pattern "Magisk-v*.apk" --repo "topjohnwu/Magisk"
-          unzip -p Magisk-v*.apk lib/x86_64/libmagiskboot.so > magiskboot
+          set -e
+          # Stock boot.img donor from release "S"
+          gh release download S --pattern "boot.img" --repo "${{ github.repository }}" --clobber
+
+          # Pinned Magisk APK -> magiskboot (x86_64 runner)
+          gh release download v31.1 --pattern "Magisk-v31.1.apk" --repo topjohnwu/Magisk --clobber
+          unzip -p Magisk-v31.1.apk lib/x86_64/libmagiskboot.so > magiskboot
           chmod +x magiskboot
-          
+
           ./magiskboot unpack boot.img
           cp out/arch/arm64/boot/Image kernel
-          cp ramdisk.cpio ramdisk.cpio
-          
-          DTB_FILE=$(find out/arch/arm64/boot/dts -name "*a12s*.dtb" -o -name "*exynos850*.dtb" | head -n 1)
-          if [ -n "$DTB_FILE" ]; then
-            cp "$DTB_FILE" dtb
-          fi
-          
+          cp console-ramdisk.cpio ramdisk.cpio
+
+          # Keep the stock dtb extracted from boot.img (if any); don't replace it with a random one.
           ./magiskboot repack boot.img linux-console-a127f.img
+          ls -lh linux-console-a127f.img
+
+          # Verify repacked image
+          rm -rf verify && mkdir verify
+          (cd verify && ../magiskboot unpack ../linux-console-a127f.img \
+            && cmp kernel ../out/arch/arm64/boot/Image \
+            && cpio -it < ramdisk.cpio | grep -qx 'init' \
+            && cpio -it < ramdisk.cpio | grep -qx 'bin/busybox')
+          cp out/arch/arm64/boot/Image Image-a127f
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: linux-console-a127f
-          path: linux-console-a127f.img
+          path: |
+            linux-console-a127f.img
+            busybox-aarch64
+            console-ramdisk.cpio
+            Image-a127f
