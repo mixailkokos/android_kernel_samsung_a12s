@@ -1,54 +1,106 @@
-
-name: Build Halium Kernel
+name: Build Kernel + Console (SM-A127F)
 
 on:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout kernel source
+      - name: Checkout kernel fork
         uses: actions/checkout@v4
+        with:
+          depth: 1
 
-      - name: Install dependencies
+      - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf imagemagick libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3
+          sudo apt-get install -y gcc-aarch64-linux-gnu clang llvm lld bc bison flex libssl-dev make libelf-dev device-tree-compiler cpio wget unzip
 
-      - name: Find and Patch defconfig
-        id: config
+      - name: Configure and Compile Kernel
+        env:
+          ARCH: arm64
+          CROSS_COMPILE: aarch64-linux-gnu-
         run: |
-          CONFIG_PATH=$(find arch/arm64/configs -type f \( -name "*a12*" -o -name "*exynos850*" \) | head -n 1)
-          CONFIG_NAME=${CONFIG_PATH#arch/arm64/configs/}
-          echo "Found config: $CONFIG_NAME (path: $CONFIG_PATH)"
-          echo "name=$CONFIG_NAME" >> $GITHUB_OUTPUT
-          chmod +x scripts/config
-          ./scripts/config --file "$CONFIG_PATH" \
-            -e NAMESPACES -e UTS_NS -e IPC_NS -e PID_NS -e NET_NS -e USER_NS \
-            -e CGROUPS -e CGROUP_DEVICE -e CGROUP_FREEZER -e CGROUP_SCHED -e CPUSETS -e MEMCG \
-            -e SYSVIPC -e POSIX_MQUEUE -e DEVPTS_MULTIPLE_INSTANCES \
-            -e SECURITY_APPARMOR -e DEFAULT_SECURITY_APPARMOR \
-            -e ANDROID_BINDER_IPC -e ASHMEM \
-            -e OVERLAY_FS -e SQUASHFS -e SQUASHFS_XZ -e TMPFS_POSIX_ACL \
-            -e INOTIFY_USER -e FANOTIFY -e FHANDLE \
-            -e SECCOMP -e SECCOMP_FILTER \
-            -d ANDROID_PARANOID_NETWORK
+          # Используем точный defconfig из вашего репозитория
+          make O=out exynos850-a12snsxx_defconfig
+          
+          # Принудительно включаем консоль на экране (framebuffer) и отключаем блокировки Samsung
+          ./scripts/config --file out/.config \
+            -e FRAMEBUFFER_CONSOLE \
+            -e FB_SIMPLE \
+            -e LOGO \
+            -e LOGO_LINUX_CLUT224 \
+            -e DEVTMPFS \
+            -e DEVTMPFS_MOUNT \
+            -d SECURITY_DEFEX \
+            -d PROCA \
+            -d FIVE \
+            -d UH \
+            -d RKP
+          make O=out olddefconfig
+          
+          # Компиляция ядра (Image) и дерева устройств (DTB)
+          make -j$(nproc) O=out Image dtbs
 
-      - name: Build Kernel
-        uses: dabao1955/kernel_build_action@main
-        with:
-          kernel-url: ./
-          config: ${{ steps.config.outputs.name }}
-          arch: arm64
-          aosp-clang: true
-          aosp-gcc: true
-          anykernel3: false
+      - name: Build BusyBox Console Initramfs
+        run: |
+          mkdir -p initramfs/{bin,dev,proc,sys,tmp}
+          
+          # Скачиваем статический BusyBox для arm64
+          wget -O initramfs/bin/busybox https://github.com
+          chmod +x initramfs/bin/busybox
+          
+          # Стартовый скрипт консоли
+          cat << 'EOF' > initramfs/init
+          #!/bin/busybox sh
+          /bin/busybox --install -s /bin
+          
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          mount -t devtmpfs none /dev
+          
+          clear
+          echo "========================================"
+          echo "  Linux Booted on SM-A127F!             "
+          echo "========================================"
+          uname -a
+          echo ""
+          
+          # Вывод консоли на экран смартфона (tty0)
+          exec /bin/sh </dev/tty0 >/dev/tty0 2>&1
+          EOF
+          
+          chmod +x initramfs/init
+          cd initramfs
+          find . -print0 | cpio --null -ov --format=newc > ../ramdisk.cpio
+
+      - name: Repack into ready boot.img
+        run: |
+          # Скачиваем magiskboot
+          wget -O magisk.apk https://github.com
+          unzip -p magisk.apk lib/x86_64/libmagiskboot.so > magiskboot
+          chmod +x magiskboot
+          
+          # Распаковываем ваш донорский boot.img
+          ./magiskboot unpack boot.img
+          
+          # Подменяем ядро и ramdisk
+          cp out/arch/arm64/boot/Image kernel
+          cp ramdisk.cpio ramdisk.cpio
+          
+          # Подставляем собранный DTB, если он скомпилировался
+          DTB_FILE=$(find out/arch/arm64/boot/dts -name "*a12s*.dtb" -o -name "*exynos850*.dtb" | head -n 1)
+          if [ -n "$DTB_FILE" ]; then
+            cp "$DTB_FILE" dtb
+          fi
+          
+          # Запаковываем финальный образ
+          ./magiskboot repack boot.img linux-console-a127f.img
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: halium-kernel-a127f
-          path: |
-            out/arch/arm64/boot/Image*
-            out/arch/arm64/boot/dtb*
+          name: linux-console-a127f
+          path: linux-console-a127f.img
+
