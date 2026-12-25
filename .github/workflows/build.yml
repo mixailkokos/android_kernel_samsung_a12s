@@ -10,7 +10,7 @@ jobs:
       - name: Checkout kernel fork
         uses: actions/checkout@v4
         with:
-          depth: 1
+          fetch-depth: 1
 
       - name: Install build tools
         run: |
@@ -20,10 +20,14 @@ jobs:
       - name: Configure and Compile Kernel
         env:
           ARCH: arm64
+          CC: clang
+          LLVM: "1"
+          LLVM_IAS: "1"
           CROSS_COMPILE: aarch64-linux-gnu-
+          CLANG_TRIPLE: aarch64-linux-gnu-
         run: |
           # Используем точный defconfig из вашего репозитория
-          make O=out exynos850-a12snsxx_defconfig
+          make O=out CC=clang LLVM=1 LLVM_IAS=1 exynos850-a12snsxx_defconfig
           
           # Принудительно включаем консоль на экране (framebuffer) и отключаем блокировки Samsung
           ./scripts/config --file out/.config \
@@ -38,10 +42,10 @@ jobs:
             -d FIVE \
             -d UH \
             -d RKP
-          make O=out olddefconfig
+          make O=out CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
           
-          # Компиляция ядра (Image) и дерева устройств (DTB)
-          make -j$(nproc) O=out Image dtbs
+          # Компиляция ядра (Image) и дерева устройств (DTB) через Clang
+          make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 Image dtbs
 
       - name: Build BusyBox Console Initramfs
         run: |
@@ -82,7 +86,7 @@ jobs:
           unzip -p magisk.apk lib/x86_64/libmagiskboot.so > magiskboot
           chmod +x magiskboot
           
-          # Распаковываем ваш донорский boot.img
+          # Распаковываем ваш донорский boot.img (должен лежать в корне репозитория)
           ./magiskboot unpack boot.img
           
           # Подменяем ядро и ramdisk
@@ -103,4 +107,3 @@ jobs:
         with:
           name: linux-console-a127f
           path: linux-console-a127f.img
-
