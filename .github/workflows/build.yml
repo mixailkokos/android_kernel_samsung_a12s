@@ -56,8 +56,13 @@ jobs:
         run: |
           mkdir -p initramfs/{bin,dev,proc,sys,tmp}
           
-          # Скачиваем статический BusyBox для arm64
-          curl -L -o initramfs/bin/busybox https://githubusercontent.com
+          # Скачиваем статический BusyBox именно под arm64 из официального репозитория Ubuntu Ports
+          sudo dpkg --add-architecture arm64
+          echo "deb [arch=arm64] http://ubuntu.com noble main universe" | sudo tee /etc/apt/sources.list.d/arm64.list
+          sudo apt-get update || true
+          apt-get download busybox-static:arm64
+          dpkg-deb -x busybox-static*.deb busybox_arm64_dir
+          cp busybox_arm64_dir/bin/busybox initramfs/bin/busybox
           chmod +x initramfs/bin/busybox
           
           cat << 'EOF' > initramfs/init
@@ -83,14 +88,15 @@ jobs:
           find . -print0 | cpio --null -ov --format=newc > ../ramdisk.cpio
 
       - name: Repack into ready boot.img
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Скачиваем ваш стоковый boot.img из релиза
-          curl -L -o boot.img https://github.com
+          # Забираем ваш стоковый boot.img из релиза S через официальную утилиту gh
+          gh release download S --pattern "boot.img" --repo "${{ github.repository }}"
           
-          # Скачиваем актуальный релиз Magisk через GitHub API и достаем magiskboot
-          MAGISK_URL=$(curl -s https://github.com | grep "browser_download_url.*Magisk-v.*\.apk" | cut -d '"' -f 4 | head -n 1)
-          curl -L -o magisk.apk "$MAGISK_URL"
-          unzip -p magisk.apk lib/x86_64/libmagiskboot.so > magiskboot
+          # Скачиваем последний релиз Magisk через gh и достаем magiskboot
+          gh release download --pattern "Magisk-v*.apk" --repo "topjohnwu/Magisk"
+          unzip -p Magisk-v*.apk lib/x86_64/libmagiskboot.so > magiskboot
           chmod +x magiskboot
           
           ./magiskboot unpack boot.img
