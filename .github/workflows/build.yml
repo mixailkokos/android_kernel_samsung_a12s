@@ -25,7 +25,7 @@ jobs:
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libc6-dev-arm64-cross \
             clang lld llvm \
             bc bison flex libssl-dev make libelf-dev device-tree-compiler \
-            cpio wget curl unzip xz-utils ca-certificates python3 file
+            cpio wget curl unzip zip xz-utils ca-certificates python3 file openssl
 
           ls -la /usr/bin/aarch64-linux-gnu-ld /usr/bin/aarch64-linux-gnu-as /usr/bin/aarch64-linux-gnu-gcc
 
@@ -89,7 +89,24 @@ jobs:
           make O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld GCC_TOOLCHAIN_DIR=/usr olddefconfig
 
           grep -q '^CONFIG_VT=y' out/.config || { echo "CONFIG_VT is not enabled"; exit 1; }
+          grep -q '^CONFIG_VT_CONSOLE=y' out/.config || { echo "CONFIG_VT_CONSOLE is not enabled"; exit 1; }
           grep -q '^CONFIG_FRAMEBUFFER_CONSOLE=y' out/.config || { echo "CONFIG_FRAMEBUFFER_CONSOLE is not enabled"; exit 1; }
+          grep -q '^CONFIG_FB_CFB_COPYAREA=y' out/.config || { echo "CONFIG_FB_CFB_COPYAREA is not enabled"; exit 1; }
+          grep -q '^CONFIG_FB_CFB_IMAGEBLIT=y' out/.config || { echo "CONFIG_FB_CFB_IMAGEBLIT is not enabled"; exit 1; }
+
+          # Samsung's DPU30 fbdev driver provides fb_fillrect but leaves fb_copyarea and
+          # fb_imageblit unset. fbcon calls those through NULL pointers as soon as it draws
+          # the first character/logo -> early kernel oops/panic (bootloop / hang).
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('drivers/video/fbdev/exynos/dpu30/decon_core.c')
+          s = p.read_text()
+          old = '\t.fb_fillrect    = cfb_fillrect,\n'
+          new = old + '\t.fb_copyarea    = cfb_copyarea,\n\t.fb_imageblit   = cfb_imageblit,\n'
+          assert s.count(old) == 1, 'decon_fb_ops pattern not found'
+          p.write_text(s.replace(old, new, 1))
+          print('patched decon_fb_ops with cfb_copyarea/cfb_imageblit')
+          PY
 
           make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld GCC_TOOLCHAIN_DIR=/usr Image dtbs
           ls -lh out/arch/arm64/boot/Image
@@ -104,32 +121,50 @@ jobs:
 
           cat > initramfs/init << 'EOF'
           #!/bin/busybox sh
+          BB=/bin/busybox
           export PATH=/bin:/sbin:/usr/bin:/usr/sbin
           export HOME=/root
           export TERM=linux
 
-          /bin/busybox --install -s /bin
+          $BB --install -s /bin 2>/dev/null
 
-          mount -t proc none /proc
-          mount -t sysfs none /sys
-          mount -t devtmpfs none /dev 2>/dev/null || true
-          mkdir -p /dev/pts /dev/shm /tmp /run /root
-          mount -t devpts none /dev/pts 2>/dev/null || true
-          mount -t tmpfs none /tmp 2>/dev/null || true
-          mount -t tmpfs none /run 2>/dev/null || true
+          $BB mount -t proc proc /proc 2>/dev/null
+          $BB mount -t sysfs sysfs /sys 2>/dev/null
+          $BB mount -t devtmpfs devtmpfs /dev 2>/dev/null
+          $BB mkdir -p /dev/pts /dev/shm /tmp /run /root 2>/dev/null
+          [ -c /dev/null ] || $BB mknod -m 666 /dev/null c 1 3
+          [ -c /dev/console ] || $BB mknod -m 600 /dev/console c 5 1
+          [ -c /dev/tty0 ] || $BB mknod -m 666 /dev/tty0 c 4 0
+          $BB mount -t devpts devpts /dev/pts 2>/dev/null
+          $BB mount -t tmpfs tmpfs /tmp 2>/dev/null
+          $BB mount -t tmpfs tmpfs /run 2>/dev/null
 
-          printf '\033[2J\033[H'
-          echo "========================================"
-          echo "  Linux Booted on SM-A127F!"
-          echo "========================================"
-          uname -a
-          cat /proc/version
-          echo ""
-          echo "BusyBox shell ready on tty0."
-          echo ""
-          exec /bin/busybox sh </dev/tty0 >/dev/tty0 2>&1
+          show() {
+            echo "$*" > /dev/kmsg 2>/dev/null
+            echo "$*" > /dev/console 2>/dev/null
+            echo "$*" > /dev/tty0 2>/dev/null
+          }
+
+          show "LINUX_CONSOLE_INIT: starting"
+          show "========================================"
+          show "  Linux Booted on SM-A127F!"
+          show "========================================"
+          show "Kernel: $($BB uname -a)"
+          show ""
+
+          # Never let PID 1 exit: an exiting init panics the kernel and reboots.
+          while true; do
+            TTY=/dev/tty0
+            [ -c "$TTY" ] || TTY=/dev/console
+            show "BusyBox shell on $TTY (respawns if it exits)"
+            # setsid gives the shell its own session + controlling tty, so it can read input.
+            $BB setsid $BB sh -c "exec $BB sh <$TTY >$TTY 2>&1"
+            show "Shell exited; respawning in 1s"
+            $BB sleep 1
+          done
           EOF
           chmod 755 initramfs/init
+          cat initramfs/init
 
           sudo mknod -m 600 initramfs/dev/console c 5 1
           sudo mknod -m 666 initramfs/dev/null c 1 3
@@ -151,6 +186,7 @@ jobs:
 
           # Stock boot.img donor from release "S"
           gh release download S --pattern "boot.img" --repo "${{ github.repository }}" --clobber
+          cp boot.img stock-boot.img
 
           # Pinned Magisk v29.0 APK -> magiskboot (x86_64 runner)
           gh release download v29.0 --pattern "Magisk-v29.0.apk" --repo topjohnwu/Magisk --clobber
@@ -158,22 +194,130 @@ jobs:
           rm -f Magisk-v29.0.apk
           chmod +x magiskboot
 
-          ./magiskboot unpack boot.img
+          ./magiskboot unpack -h boot.img
           cp ../out/arch/arm64/boot/Image kernel
           cp ../console-ramdisk.cpio ramdisk.cpio
 
-          # Keep the stock dtb extracted from boot.img (if any); don't replace it with a random one.
-          ./magiskboot repack boot.img linux-console-a127f.img
+          # Keep the stock dtb extracted from boot.img; add console=tty0 to the cmdline.
+          python3 - <<'PY'
+          lines = open('header').read().splitlines()
+          out = []
+          found = False
+          for line in lines:
+              if line.startswith('cmdline='):
+                  found = True
+                  line = 'cmdline=androidboot.hardware=exynos850 androidboot.selinux=enforce loop.max_part=7 console=tty0 fbcon=map:0 loglevel=7'
+              out.append(line)
+          assert found, 'cmdline= not found in header'
+          open('header', 'w').write('\n'.join(out) + '\n')
+          print(open('header').read())
+          PY
+
+          # Also put console=tty0 + fbcon=map:0 into the DTB /chosen/bootargs in place
+          # (identical length replacement, so all DTB offsets/sizes stay valid).
+          python3 - <<'PY'
+          d = open('dtb', 'rb').read()
+          a = b'rcupdate.rcu_expedited=1'
+          b = b'console=tty0 fbcon=map:0'
+          assert len(a) == len(b)
+          assert d.count(a) == 1, 'expected exactly one bootargs entry to patch, got %d' % d.count(a)
+          open('dtb', 'wb').write(d.replace(a, b, 1))
+          print('patched DTB bootargs: console=tty0 fbcon=map:0')
+          PY
+
+          PATCHVBMETAFLAG=true ./magiskboot repack boot.img repacked-unsigned.img
+
+          # Replace Samsung's stale AVB vbmeta/signature (its hash no longer matches our kernel)
+          # with a fresh hash footer signed with the same AOSP testkey OrangeFox uses.
+          python3 - <<'PY'
+          d = open('repacked-unsigned.img', 'rb').read()
+          i = d.find(b'SEANDROIDENFORCE')
+          assert i > 0, 'SEANDROIDENFORCE not found in repacked image'
+          open('linux-console-a127f.img', 'wb').write(d[:i + 16])
+          print('payload size:', i + 16)
+          PY
+
+          curl -fsSL --retry 5 "https://android.googlesource.com/platform/external/avb/+/refs/heads/main/avbtool.py?format=TEXT" | base64 -d > avbtool.py
+          curl -fsSL --retry 5 "https://android.googlesource.com/platform/external/avb/+/refs/heads/main/test/data/testkey_rsa4096.pem?format=TEXT" | base64 -d > testkey_rsa4096.pem
+
+          BOOT_PART_SIZE=$(stat -c%s stock-boot.img)
+          echo "Using boot partition size $BOOT_PART_SIZE (same as stock boot.img)"
+          python3 avbtool.py add_hash_footer \
+            --image linux-console-a127f.img \
+            --partition_size "$BOOT_PART_SIZE" \
+            --partition_name boot \
+            --algorithm SHA256_RSA4096 \
+            --key testkey_rsa4096.pem \
+            --flags 3
+          python3 avbtool.py verify_image --image linux-console-a127f.img --key testkey_rsa4096.pem
+          python3 avbtool.py info_image --image linux-console-a127f.img | head -25
           ls -lh linux-console-a127f.img
 
-          # Verify repacked image
+          # Verify final signed image
           mkdir verify
-          (cd verify && ../magiskboot unpack ../linux-console-a127f.img \
+          (cd verify && ../magiskboot unpack -h ../linux-console-a127f.img \
             && cmp kernel ../../out/arch/arm64/boot/Image \
             && cpio -it < ramdisk.cpio | grep -qE '^(\./)?init$' \
-            && cpio -it < ramdisk.cpio | grep -qE '^(\./)?bin/busybox$')
+            && cpio -it < ramdisk.cpio | grep -qE '^(\./)?bin/busybox$' \
+            && grep -q 'console=tty0' header \
+            && grep -q 'console=tty0' dtb \
+            && grep -q 'fbcon=map:0' dtb)
           cp linux-console-a127f.img ../linux-console-a127f.img
           cp ../out/arch/arm64/boot/Image ../Image-a127f
+
+          # OrangeFox flashable zips (update-binary shell script, writes image to boot)
+          python3 - <<'PY'
+          import pathlib
+          tpl = '''#!/sbin/sh
+          OUTFD="$2"
+          ZIPFILE="$3"
+          ui_print() { echo "ui_print $1" >&$OUTFD; echo "ui_print" >&$OUTFD; }
+          ui_print "__LABEL__"
+          mkdir -p /tmp/console_flash
+          if command -v unzip >/dev/null 2>&1; then UNZIP="unzip"; else UNZIP="busybox unzip"; fi
+          $UNZIP -o "$ZIPFILE" "__IMG__" -d /tmp/console_flash >/dev/null 2>&1 || { ui_print "unzip failed"; exit 1; }
+          BOOT=/dev/block/by-name/boot
+          [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
+          [ -e "$BOOT" ] || BOOT=/dev/block/platform/12100000.dwmmc0/by-name/boot
+          [ -e "$BOOT" ] || { ui_print "boot partition not found"; exit 1; }
+          ui_print "Writing __IMG__ to BOOT partition ($BOOT)"
+          dd if="/tmp/console_flash/__IMG__" of="$BOOT" bs=4096 2>/dev/null || cat "/tmp/console_flash/__IMG__" > "$BOOT" || { ui_print "write failed"; exit 1; }
+          sync
+          rm -rf /tmp/console_flash
+          ui_print "Done!"
+          exit 0
+          '''
+          jobs = [
+              ('zip-console', 'linux-console-a127f.img', 'Flashing Linux console kernel (BOOT partition)...'),
+              ('zip-stock', 'stock-boot.img', 'Restoring stock BOOT image...'),
+          ]
+          for d, img, label in jobs:
+              p = pathlib.Path(d) / 'META-INF/com/google/android'
+              p.mkdir(parents=True, exist_ok=True)
+              (p / 'updater-script').write_text('# Dummy updater-script; update-binary is a shell script.\n')
+              u = p / 'update-binary'
+              u.write_text(tpl.replace('__IMG__', img).replace('__LABEL__', label))
+              u.chmod(0o755)
+          PY
+          cp linux-console-a127f.img zip-console/
+          cp stock-boot.img zip-stock/
+          (cd zip-console && zip -qr ../flash-linux-console-boot.zip META-INF linux-console-a127f.img)
+          (cd zip-stock && zip -qr ../restore-stock-boot.zip META-INF stock-boot.img)
+          unzip -l ../flash-linux-console-boot.zip
+          unzip -l ../restore-stock-boot.zip
+
+          # Odin AP tar with boot.img inside
+          mkdir -p odin
+          cp linux-console-a127f.img odin/boot.img
+          tar -C odin -H ustar -cf ../linux-console-a127f.tar boot.img
+          tar -tvf ../linux-console-a127f.tar
+
+          # Odin AP tar with verification-disabled vbmeta (flags 3), same as OrangeFox release
+          mkdir -p odin-vbmeta
+          python3 avbtool.py make_vbmeta_image --flags 3 --padding_size 4096 --output odin-vbmeta/vbmeta.img
+          tar -C odin-vbmeta -H ustar -cf ../vbmeta_disabled.tar vbmeta.img
+          tar -tvf ../vbmeta_disabled.tar
+          ls -lh ../linux-console-a127f.tar ../vbmeta_disabled.tar ../flash-linux-console-boot.zip ../restore-stock-boot.zip
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
@@ -181,6 +325,10 @@ jobs:
           name: linux-console-a127f
           path: |
             linux-console-a127f.img
+            linux-console-a127f.tar
+            vbmeta_disabled.tar
+            flash-linux-console-boot.zip
+            restore-stock-boot.zip
             busybox-aarch64
             console-ramdisk.cpio
             Image-a127f
