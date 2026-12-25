@@ -1,0 +1,40 @@
+name: Test magiskboot
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cpio unzip
+      - name: Test magiskboot v29.0 on stock boot.img
+        run: |
+          set -e
+          gh release download S --pattern "boot.img" --repo "${{ github.repository }}" --clobber
+          gh release download v29.0 --pattern "Magisk-v29.0.apk" --repo topjohnwu/Magisk --clobber
+          unzip -p Magisk-v29.0.apk lib/x86_64/libmagiskboot.so > magiskboot
+          chmod +x magiskboot
+          ./magiskboot unpack boot.img
+          ls -la
+          rm -rf testroot && mkdir -p testroot/bin testroot/dev
+          printf '#!/bin/busybox sh\n' > testroot/init
+          chmod +x testroot/init
+          echo dummy > testroot/bin/busybox
+          (cd testroot && find . | cpio -o -H newc) > console.cpio
+          cp console.cpio ramdisk.cpio
+          ./magiskboot repack boot.img test-out.img
+          ls -lh test-out.img
+          rm -rf verify && mkdir verify
+          cd verify
+          ../magiskboot unpack ../test-out.img
+          echo "--- ramdisk list:"
+          cpio -it < ramdisk.cpio
+          echo "--- files:"
+          ls -la
