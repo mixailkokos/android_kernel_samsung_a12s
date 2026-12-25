@@ -21,14 +21,6 @@ jobs:
           sudo ln -sf /usr/bin/aarch64-linux-gnu-ld /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-ld
           sudo ln -sf /usr/bin/aarch64-linux-gnu-as /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-as
 
-      - name: Cache kernel build
-        uses: actions/cache@v4
-        with:
-          path: out
-          key: kernel-a12s-${{ github.sha }}
-          restore-keys: |
-            kernel-a12s-
-
       - name: Configure and Compile Kernel
         env:
           ARCH: arm64
@@ -64,9 +56,8 @@ jobs:
         run: |
           mkdir -p initramfs/{bin,dev,proc,sys,tmp}
           
-          # Скачиваем статический BusyBox для arm64 с официального зеркала
-          wget -O initramfs/bin/busybox "https://busybox.net" || \
-          wget -O initramfs/bin/busybox "https://githubusercontent.com"
+          # Скачиваем статический BusyBox для arm64
+          curl -L -o initramfs/bin/busybox https://githubusercontent.com
           chmod +x initramfs/bin/busybox
           
           cat << 'EOF' > initramfs/init
@@ -94,11 +85,11 @@ jobs:
       - name: Repack into ready boot.img
         run: |
           # Скачиваем ваш стоковый boot.img из релиза
-          wget -O boot.img "https://github.com"
+          curl -L -o boot.img https://github.com
           
-          # Устанавливаем утилиту mkbootimg / magiskboot через pip (быстрее и надежнее, чем качать apk)
-          sudo apt-get install -y abootimg android-sdk-libsparse-utils
-          wget -O magisk.apk "https://github.com"
+          # Скачиваем актуальный релиз Magisk через GitHub API и достаем magiskboot
+          MAGISK_URL=$(curl -s https://github.com | grep "browser_download_url.*Magisk-v.*\.apk" | cut -d '"' -f 4 | head -n 1)
+          curl -L -o magisk.apk "$MAGISK_URL"
           unzip -p magisk.apk lib/x86_64/libmagiskboot.so > magiskboot
           chmod +x magiskboot
           
