@@ -306,8 +306,8 @@ jobs:
           PY
           cp linux-console-a127f.img zip-console/
           cp stock-boot.img zip-stock/
-          (cd zip-console && zip -qr ../flash-linux-console-boot.zip META-INF linux-console-a127f.img)
-          (cd zip-stock && zip -qr ../restore-stock-boot.zip META-INF stock-boot.img)
+          (cd zip-console && zip -qr ../../flash-linux-console-boot.zip META-INF linux-console-a127f.img)
+          (cd zip-stock && zip -qr ../../restore-stock-boot.zip META-INF stock-boot.img)
           unzip -l ../flash-linux-console-boot.zip
           unzip -l ../restore-stock-boot.zip
 
