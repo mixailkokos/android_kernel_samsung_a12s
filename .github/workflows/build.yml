@@ -144,29 +144,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
+          # Run magiskboot in a clean directory: the kernel source tree has a "kernel/" directory,
+          # which collides with the "kernel" file magiskboot unpack tries to write.
+          rm -rf repack && mkdir repack
+          cd repack
+
           # Stock boot.img donor from release "S"
           gh release download S --pattern "boot.img" --repo "${{ github.repository }}" --clobber
 
-          # Pinned Magisk v29.0 APK -> magiskboot (x86_64 runner; v31 Rust rewrite SIGILLs on Samsung boot.img)
+          # Pinned Magisk v29.0 APK -> magiskboot (x86_64 runner)
           gh release download v29.0 --pattern "Magisk-v29.0.apk" --repo topjohnwu/Magisk --clobber
           unzip -p Magisk-v29.0.apk lib/x86_64/libmagiskboot.so > magiskboot
+          rm -f Magisk-v29.0.apk
           chmod +x magiskboot
 
           ./magiskboot unpack boot.img
-          cp out/arch/arm64/boot/Image kernel
-          cp console-ramdisk.cpio ramdisk.cpio
+          cp ../out/arch/arm64/boot/Image kernel
+          cp ../console-ramdisk.cpio ramdisk.cpio
 
           # Keep the stock dtb extracted from boot.img (if any); don't replace it with a random one.
           ./magiskboot repack boot.img linux-console-a127f.img
           ls -lh linux-console-a127f.img
 
           # Verify repacked image
-          rm -rf verify && mkdir verify
+          mkdir verify
           (cd verify && ../magiskboot unpack ../linux-console-a127f.img \
-            && cmp kernel ../out/arch/arm64/boot/Image \
+            && cmp kernel ../../out/arch/arm64/boot/Image \
             && cpio -it < ramdisk.cpio | grep -qE '^(\./)?init$' \
             && cpio -it < ramdisk.cpio | grep -qE '^(\./)?bin/busybox$')
-          cp out/arch/arm64/boot/Image Image-a127f
+          cp linux-console-a127f.img ../linux-console-a127f.img
+          cp ../out/arch/arm64/boot/Image ../Image-a127f
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
