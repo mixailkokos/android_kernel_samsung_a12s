@@ -249,8 +249,13 @@ jobs:
             --algorithm SHA256_RSA4096 \
             --key testkey_rsa4096.pem \
             --flags 3
-          python3 avbtool.py verify_image --image linux-console-a127f.img --key testkey_rsa4096.pem
-          python3 avbtool.py info_image --image linux-console-a127f.img | head -25
+          # avbtool resolves the "boot" hash descriptor against a sibling file named boot.img,
+          # so verify a copy named boot.img in its own clean directory (otherwise it checks the
+          # stock donor boot.img and falsely reports a digest mismatch).
+          mkdir -p verify-sign
+          cp linux-console-a127f.img verify-sign/boot.img
+          python3 avbtool.py verify_image --image verify-sign/boot.img --key testkey_rsa4096.pem
+          python3 avbtool.py info_image --image verify-sign/boot.img | head -25
           ls -lh linux-console-a127f.img
 
           # Verify final signed image
