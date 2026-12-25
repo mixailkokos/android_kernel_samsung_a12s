@@ -21,10 +21,11 @@ jobs:
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi clang lld llvm \
+          sudo apt-get install -y \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libc6-dev-arm64-cross \
+            clang lld llvm \
             bc bison flex libssl-dev make libelf-dev device-tree-compiler \
-            cpio wget curl unzip xz-utils ca-certificates python3
+            cpio wget curl unzip xz-utils ca-certificates python3 file
 
           sudo mkdir -p /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin
           sudo ln -sf /usr/bin/aarch64-linux-gnu-ld /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-ld
@@ -76,7 +77,7 @@ jobs:
           tar xzf busybox.tar.gz
           cd busybox-1_36_1
 
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig >/dev/null
 
           # Static binary + applet symlink installer (needed for `busybox --install -s`)
           sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
