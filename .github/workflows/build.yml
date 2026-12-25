@@ -15,21 +15,23 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu clang llvm lld bc bison flex libssl-dev make libelf-dev device-tree-compiler cpio wget unzip
+          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi clang llvm lld bc bison flex libssl-dev make libelf-dev device-tree-compiler cpio wget unzip
 
       - name: Configure and Compile Kernel
         env:
           ARCH: arm64
+          SUBARCH: arm64
+          ANDROID_MAJOR_VERSION: t
+          PLATFORM_VERSION: "13"
           CC: clang
           LLVM: "1"
           LLVM_IAS: "1"
           CROSS_COMPILE: aarch64-linux-gnu-
+          CROSS_COMPILE_ARM32: arm-linux-gnueabi-
           CLANG_TRIPLE: aarch64-linux-gnu-
         run: |
-          # Используем точный defconfig из вашего репозитория
           make O=out CC=clang LLVM=1 LLVM_IAS=1 exynos850-a12snsxx_defconfig
           
-          # Принудительно включаем консоль на экране (framebuffer) и отключаем блокировки Samsung
           ./scripts/config --file out/.config \
             -e FRAMEBUFFER_CONSOLE \
             -e FB_SIMPLE \
@@ -44,18 +46,15 @@ jobs:
             -d RKP
           make O=out CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
           
-          # Компиляция ядра (Image) и дерева устройств (DTB) через Clang
           make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 Image dtbs
 
       - name: Build BusyBox Console Initramfs
         run: |
           mkdir -p initramfs/{bin,dev,proc,sys,tmp}
           
-          # Скачиваем статический BusyBox для arm64
           wget -O initramfs/bin/busybox https://github.com
           chmod +x initramfs/bin/busybox
           
-          # Стартовый скрипт консоли
           cat << 'EOF' > initramfs/init
           #!/bin/busybox sh
           /bin/busybox --install -s /bin
@@ -71,7 +70,6 @@ jobs:
           uname -a
           echo ""
           
-          # Вывод консоли на экран смартфона (tty0)
           exec /bin/sh </dev/tty0 >/dev/tty0 2>&1
           EOF
           
@@ -81,25 +79,20 @@ jobs:
 
       - name: Repack into ready boot.img
         run: |
-          # Скачиваем magiskboot
           wget -O magisk.apk https://github.com
           unzip -p magisk.apk lib/x86_64/libmagiskboot.so > magiskboot
           chmod +x magiskboot
           
-          # Распаковываем ваш донорский boot.img (должен лежать в корне репозитория)
           ./magiskboot unpack boot.img
           
-          # Подменяем ядро и ramdisk
           cp out/arch/arm64/boot/Image kernel
           cp ramdisk.cpio ramdisk.cpio
           
-          # Подставляем собранный DTB, если он скомпилировался
           DTB_FILE=$(find out/arch/arm64/boot/dts -name "*a12s*.dtb" -o -name "*exynos850*.dtb" | head -n 1)
           if [ -n "$DTB_FILE" ]; then
             cp "$DTB_FILE" dtb
           fi
           
-          # Запаковываем финальный образ
           ./magiskboot repack boot.img linux-console-a127f.img
 
       - name: Upload Artifact
