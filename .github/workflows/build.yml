@@ -27,9 +27,7 @@ jobs:
             bc bison flex libssl-dev make libelf-dev device-tree-compiler \
             cpio wget curl unzip xz-utils ca-certificates python3 file
 
-          sudo mkdir -p /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin
-          sudo ln -sf /usr/bin/aarch64-linux-gnu-ld /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-ld
-          sudo ln -sf /usr/bin/aarch64-linux-gnu-as /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-as
+          ls -la /usr/bin/aarch64-linux-gnu-ld /usr/bin/aarch64-linux-gnu-as /usr/bin/aarch64-linux-gnu-gcc
 
       - name: Build BusyBox (static, aarch64)
         run: |
@@ -72,7 +70,7 @@ jobs:
           CLANG_TRIPLE: aarch64-linux-gnu-
         run: |
           set -e
-          make O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld exynos850-a12snsxx_defconfig
+          make O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld GCC_TOOLCHAIN_DIR=/usr exynos850-a12snsxx_defconfig
 
           ./scripts/config --file out/.config \
             -e VT \
@@ -88,12 +86,12 @@ jobs:
             -d FIVE \
             -d UH \
             -d RKP
-          make O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld olddefconfig
+          make O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld GCC_TOOLCHAIN_DIR=/usr olddefconfig
 
           grep -q '^CONFIG_VT=y' out/.config || { echo "CONFIG_VT is not enabled"; exit 1; }
           grep -q '^CONFIG_FRAMEBUFFER_CONSOLE=y' out/.config || { echo "CONFIG_FRAMEBUFFER_CONSOLE is not enabled"; exit 1; }
 
-          make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld Image dtbs
+          make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld GCC_TOOLCHAIN_DIR=/usr Image dtbs
           ls -lh out/arch/arm64/boot/Image
 
       - name: Build BusyBox Console Initramfs
