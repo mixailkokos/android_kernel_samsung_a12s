@@ -12,10 +12,15 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Install build tools
+      - name: Install build tools and fix hardcoded paths
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi clang llvm lld bc bison flex libssl-dev make libelf-dev device-tree-compiler cpio wget unzip
+          
+          # Создаем папку из ошибки автора и прокидываем туда системный линкер
+          sudo mkdir -p /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin
+          sudo ln -sf /usr/bin/aarch64-linux-gnu-ld /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-ld
+          sudo ln -sf /usr/bin/aarch64-linux-gnu-as /home/ubuntu/lineage-a12s/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-gnu-tools/bin/aarch64-linux-gnu-as
 
       - name: Configure and Compile Kernel
         env:
@@ -30,7 +35,7 @@ jobs:
           CROSS_COMPILE_ARM32: arm-linux-gnueabi-
           CLANG_TRIPLE: aarch64-linux-gnu-
         run: |
-          make O=out CC=clang LLVM=1 LLVM_IAS=1 exynos850-a12snsxx_defconfig
+          make O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld exynos850-a12snsxx_defconfig
           
           ./scripts/config --file out/.config \
             -e FRAMEBUFFER_CONSOLE \
@@ -44,9 +49,9 @@ jobs:
             -d FIVE \
             -d UH \
             -d RKP
-          make O=out CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+          make O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld olddefconfig
           
-          make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 Image dtbs
+          make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld Image dtbs
 
       - name: Build BusyBox Console Initramfs
         run: |
