@@ -138,6 +138,27 @@ jobs:
                 '\tfbinfo->fix.type\t= FB_TYPE_PACKED_PIXELS;\n'
                 '\tfbinfo->fix.visual\t= FB_VISUAL_TRUECOLOR;\n'
                 '\tfbinfo->fix.accel\t= FB_ACCEL_NONE;\n')
+
+          # 4. fbcon draws into the ION buffer but never calls fb_pan_display() or
+          #    unblanks the panel at takeover (decon_initial_display leaves state
+          #    INIT and does not scan out the fbdev buffer). After probe, unblank
+          #    the display and ask DECON to scan out the fbdev buffer.
+          patch(core,
+                '\tret = decon_initial_display(decon, false);\n'
+                '\tif (ret)\n'
+                '\t\tgoto err_display;\n',
+                '\tret = decon_initial_display(decon, false);\n'
+                '\tif (ret)\n'
+                '\t\tgoto err_display;\n'
+                '\n'
+                '#if IS_ENABLED(CONFIG_FRAMEBUFFER_CONSOLE)\n'
+                '\tif (decon->id == 0 && decon->dt.out_type == DECON_OUT_DSI) {\n'
+                '\t\tstruct fb_info *fbinfo = decon->win[decon->dt.dft_win]->fbinfo;\n'
+                '\n'
+                '\t\tdecon_blank(FB_BLANK_UNBLANK, fbinfo);\n'
+                '\t\tdecon_pan_display(&fbinfo->var, fbinfo);\n'
+                '\t}\n'
+                '#endif\n')
           PY
 
           make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld GCC_TOOLCHAIN_DIR=/usr Image dtbs
