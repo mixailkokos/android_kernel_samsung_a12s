@@ -77,8 +77,7 @@ jobs:
             -e VT_CONSOLE \
             -e FRAMEBUFFER_CONSOLE \
             -e FB_SIMPLE \
-            -e LOGO \
-            -e LOGO_LINUX_CLUT224 \
+            -d LOGO \
             -e DEVTMPFS \
             -e DEVTMPFS_MOUNT \
             -d SECURITY_DEFEX \
@@ -159,6 +158,19 @@ jobs:
                 '\t\tdecon_pan_display(&fbinfo->var, fbinfo);\n'
                 '\t}\n'
                 '#endif\n')
+
+          # 5. fbcon/cfb write pixels as 32-bit XRGB (memory order B,G,R,A), which
+          #    the DPU calls DECON_PIXEL_FORMAT_BGRA_8888. decon_pan_display() used
+          #    RGBA_8888, which swaps red and blue.
+          patch('drivers/video/fbdev/exynos/dpu30/decon_dsi.c',
+                '\tcase 24:\n'
+                '\tcase 32:\n'
+                '\t\tconfig.format = DECON_PIXEL_FORMAT_RGBA_8888; /* DECON_PIXEL_FORMAT_BGRA_8888 */\n'
+                '\t\tbreak;\n',
+                '\tcase 24:\n'
+                '\tcase 32:\n'
+                '\t\tconfig.format = DECON_PIXEL_FORMAT_BGRA_8888;\n'
+                '\t\tbreak;\n')
           PY
 
           make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld GCC_TOOLCHAIN_DIR=/usr Image dtbs
@@ -191,6 +203,12 @@ jobs:
           $BB mount -t devpts devpts /dev/pts 2>/dev/null
           $BB mount -t tmpfs tmpfs /tmp 2>/dev/null
           $BB mount -t tmpfs tmpfs /run 2>/dev/null
+
+          # Turn the panel backlight up to maximum and make sure fb0 is unblanked.
+          for bl in /sys/class/backlight/*; do
+            [ -w "$bl/brightness" ] && $BB cat "$bl/max_brightness" 2>/dev/null > "$bl/brightness"
+          done
+          [ -w /sys/class/graphics/fb0/blank ] && echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null
 
           show() {
             echo "$*" > /dev/kmsg 2>/dev/null
