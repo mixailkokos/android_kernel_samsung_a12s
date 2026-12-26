@@ -94,18 +94,50 @@ jobs:
           grep -q '^CONFIG_FB_CFB_COPYAREA=y' out/.config || { echo "CONFIG_FB_CFB_COPYAREA is not enabled"; exit 1; }
           grep -q '^CONFIG_FB_CFB_IMAGEBLIT=y' out/.config || { echo "CONFIG_FB_CFB_IMAGEBLIT is not enabled"; exit 1; }
 
-          # Samsung's DPU30 fbdev driver provides fb_fillrect but leaves fb_copyarea and
-          # fb_imageblit unset. fbcon calls those through NULL pointers as soon as it draws
-          # the first character/logo -> early kernel oops/panic (bootloop / hang).
+          # Samsung's DPU30 fbdev driver is ioctl/ION-oriented: it leaves fb_copyarea and
+          # fb_imageblit unset and drops fbi->screen_base right after allocating the ION
+          # buffer. Once fbcon/logo are enabled this crashes (NULL fbops or NULL screen_base)
+          # or renders black (fix.visual stays MONO01 because decon_set_par() early-returns
+          # in DECON_STATE_INIT). Fix all three so fbcon can draw into the scanout buffer.
           python3 - <<'PY'
           from pathlib import Path
-          p = Path('drivers/video/fbdev/exynos/dpu30/decon_core.c')
-          s = p.read_text()
-          old = '\t.fb_fillrect    = cfb_fillrect,\n'
-          new = old + '\t.fb_copyarea    = cfb_copyarea,\n\t.fb_imageblit   = cfb_imageblit,\n'
-          assert s.count(old) == 1, 'decon_fb_ops pattern not found'
-          p.write_text(s.replace(old, new, 1))
-          print('patched decon_fb_ops with cfb_copyarea/cfb_imageblit')
+
+          def patch(path, old, new, expected=1):
+              p = Path(path)
+              s = p.read_text()
+              found = s.count(old)
+              assert found == expected, 'pattern not found in %s (found %d, expected %d)' % (path, found, expected)
+              p.write_text(s.replace(old, new))
+              print('patched', path, '(%d occurrence(s))' % found)
+
+          core = 'drivers/video/fbdev/exynos/dpu30/decon_core.c'
+
+          # 1. Provide cfb_copyarea/cfb_imageblit (fbcon calls them through fbops).
+          patch(core,
+                '\t.fb_fillrect    = cfb_fillrect,\n',
+                '\t.fb_fillrect    = cfb_fillrect,\n'
+                '\t.fb_copyarea    = cfb_copyarea,\n'
+                '\t.fb_imageblit   = cfb_imageblit,\n')
+
+          # 2. Keep the ION buffer mapped as screen_base instead of vunmap + NULL.
+          #    ION system heap maps non-cached buffers with pgprot_writecombine, so the
+          #    display engine sees fbcon writes directly.
+          patch(core,
+                '\tfbi->screen_base = vaddr;\n\n'
+                '\tdma_buf_vunmap(buf, vaddr);\n\n'
+                '\tfbi->screen_base = NULL;\n',
+                '\tfbi->screen_base = vaddr;\n'
+                '\tfbi->screen_size = size;\n')
+
+          # 3. Mark the fb as truecolor before register_framebuffer(); otherwise
+          #    decon_setcolreg() falls into the default branch and console colours
+          #    are written as raw palette indices (nearly black).
+          patch(core,
+                '\tfbinfo->fix.type\t= FB_TYPE_PACKED_PIXELS;\n'
+                '\tfbinfo->fix.accel\t= FB_ACCEL_NONE;\n',
+                '\tfbinfo->fix.type\t= FB_TYPE_PACKED_PIXELS;\n'
+                '\tfbinfo->fix.visual\t= FB_VISUAL_TRUECOLOR;\n'
+                '\tfbinfo->fix.accel\t= FB_ACCEL_NONE;\n')
           PY
 
           make -j$(nproc) O=out CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld GCC_TOOLCHAIN_DIR=/usr Image dtbs
