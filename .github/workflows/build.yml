@@ -147,11 +147,6 @@ jobs:
           #    early exit and let decon_initial_display() bring up scanout + panel.
           patch(core,
                 '#if defined(CONFIG_EXYNOS_COMMON_PANEL)\n'
-                '\tint connected;\n'
-                '#endif\n',
-                '')
-          patch(core,
-                '#if defined(CONFIG_EXYNOS_COMMON_PANEL)\n'
                 '\tdecon_info("%s was called\\n", __func__);\n'
                 '\tif (1) {\n',
                 '#if defined(CONFIG_EXYNOS_COMMON_PANEL)\n'
